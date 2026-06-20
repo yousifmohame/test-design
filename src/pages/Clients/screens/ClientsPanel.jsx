@@ -1,0 +1,699 @@
+import React, { useState, useMemo, useEffect } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { getAllClients, deleteClient } from "../../../api/clientApi";
+import api from "../../../api/axios";
+import { Search, RefreshCw, Copy, Eye, Plus, Phone, Mail, X, Loader2, Users, Edit, Trash2, MessageCircle, FilterX, Ban, Lock, ToggleLeft, ToggleRight, AlertTriangle, CheckCircle2, Building2, FileWarning, Globe } from "lucide-react";
+import { toast } from "sonner";
+import AccessControl from "../../../components/AccessControl";
+
+// دالة مساعدة لاسم العميل
+const getFullName = nameObj => {
+  if (!nameObj) return "غير محدد";
+  if (typeof nameObj === "string") return nameObj;
+  if (nameObj.ar) return nameObj.ar;
+  const parts = [nameObj.firstName, nameObj.fatherName, nameObj.grandFatherName, nameObj.familyName];
+  return parts.filter(Boolean).join(" ").trim() || nameObj.en || "غير محدد";
+};
+const formatDate = dateString => {
+  if (!dateString) return "-";
+  return new Date(dateString).toLocaleDateString("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  });
+};
+const getRepresentative = repData => {
+  if (!repData) return null;
+  if (typeof repData === "string") {
+    try {
+      return JSON.parse(repData);
+    } catch (e) {
+      return null;
+    }
+  }
+  return repData;
+};
+
+// دالة مساعدة للتحقق من اكتمال الملف
+const isProfileIncomplete = client => {
+  return client.completionPercentage < 40 || !client.idNumber || client.idNumber.startsWith("TEMP");
+};
+const ClientsPanel = ({
+  onOpenDetails,
+  onEditClient
+}) => {
+  const queryClient = useQueryClient();
+  const [searchTerm, setSearchTerm] = useState("");
+  const [filters, setFilters] = useState({
+    type: "all",
+    city: "all",
+    rating: "all",
+    status: "all",
+    hasRep: "all",
+    expiry: "all"
+  });
+
+  // حالة الفلتر السريع عبر بطاقات الإحصائيات
+  const [activeStatFilter, setActiveStatFilter] = useState("all");
+  const [selectedClient, setSelectedClient] = useState(null);
+  const [isPanelOpen, setIsPanelOpen] = useState(false);
+
+  // حالة التمرير اللانهائي بدلاً من الصفحات
+  const [visibleCount, setVisibleCount] = useState(50);
+  const {
+    data: clients = [],
+    isLoading,
+    refetch,
+    isFetching
+  } = useQuery({
+    queryKey: ["clients"],
+    queryFn: () => getAllClients({})
+  });
+  const deleteMutation = useMutation({
+    mutationFn: deleteClient,
+    onSuccess: () => {
+      toast.success("تم حذف العميل بنجاح");
+      queryClient.invalidateQueries(["clients"]);
+      setIsPanelOpen(false);
+    },
+    onError: err => {
+      const errorMsg = err.response?.data?.message || "فشل حذف العميل لوجود ارتباطات (ملكيات، معاملات، أو فواتير)";
+      toast.error(errorMsg);
+    }
+  });
+  const toggleStatusMutation = useMutation({
+    mutationFn: async ({
+      id,
+      isActive
+    }) => {
+      const res = await api.put(`/clients/${id}`, {
+        isActive
+      });
+      return res.data;
+    },
+    onSuccess: (data, variables) => {
+      toast.success(variables.isActive ? "تم تنشيط حساب العميل" : "تم تجميد حساب العميل بنجاح");
+      queryClient.invalidateQueries(["clients"]);
+      if (selectedClient && selectedClient.id === variables.id) {
+        setSelectedClient({
+          ...selectedClient,
+          isActive: variables.isActive
+        });
+      }
+    },
+    onError: () => toast.error("حدث خطأ أثناء تغيير حالة العميل")
+  });
+  const filteredClients = useMemo(() => {
+    return clients.filter(client => {
+      const searchMatch = !searchTerm || client.clientCode?.toLowerCase().includes(searchTerm.toLowerCase()) || client.mobile?.includes(searchTerm) || client.idNumber?.includes(searchTerm) || getFullName(client.name).toLowerCase().includes(searchTerm.toLowerCase());
+      const matchType = filters.type === "all" || client.type === filters.type || filters.type === "company" && client.type === "شركة";
+      const matchCity = filters.city === "all" || client.address?.city === filters.city;
+      const matchRating = filters.rating === "all" || client.grade === filters.rating;
+      const matchStatus = filters.status === "all" || (filters.status === "active" ? client.isActive : !client.isActive);
+
+      // الفلتر من بطاقات الإحصائيات
+      let statMatch = true;
+      switch (activeStatFilter) {
+        case "active":
+          statMatch = client.isActive;
+          break;
+        case "blocked":
+          statMatch = !client.isActive;
+          break;
+        case "missingDocs":
+          statMatch = isProfileIncomplete(client);
+          break;
+        case "companies":
+          statMatch = client.type === "شركة" || client.type === "مؤسسة";
+          break;
+        case "foreigners":
+          statMatch = client.nationality !== "سعودي" && client.nationality;
+          break;
+        default:
+          statMatch = true;
+      }
+      return searchMatch && matchType && matchCity && matchRating && matchStatus && statMatch;
+    });
+  }, [clients, filters, searchTerm, activeStatFilter]);
+
+  // إعادة التمرير للبداية عند تغيير الفلاتر
+  useEffect(() => {
+    setVisibleCount(50);
+  }, [searchTerm, filters, activeStatFilter]);
+  const visibleClients = useMemo(() => {
+    return filteredClients.slice(0, visibleCount);
+  }, [filteredClients, visibleCount]);
+
+  // دالة التمرير اللانهائي
+  const handleScroll = e => {
+    const {
+      scrollTop,
+      clientHeight,
+      scrollHeight
+    } = e.target;
+    if (scrollHeight - scrollTop <= clientHeight + 100) {
+      if (visibleCount < filteredClients.length) {
+        setVisibleCount(prev => prev + 50);
+      }
+    }
+  };
+  const stats = useMemo(() => {
+    return {
+      total: clients.length,
+      active: clients.filter(c => c.isActive).length,
+      companies: clients.filter(c => c.type === "شركة" || c.type === "مؤسسة").length,
+      foreigners: clients.filter(c => c.nationality !== "سعودي" && c.nationality).length,
+      missingDocs: clients.filter(c => isProfileIncomplete(c)).length,
+      expiringReps: 2,
+      blocked: clients.filter(c => !c.isActive).length,
+      unreachable: 11
+    };
+  }, [clients]);
+  const handleCopy = text => {
+    navigator.clipboard.writeText(text);
+    toast.success("تم النسخ!");
+  };
+  const handleRowClick = client => {
+    setSelectedClient(client);
+    setIsPanelOpen(true);
+  };
+  const handleDelete = (e, id) => {
+    e.stopPropagation();
+    if (window.confirm("هل أنت متأكد من رغبتك في حذف هذا العميل نهائياً؟ (يفضل تجميد الحساب بدلاً من الحذف)")) {
+      deleteMutation.mutate(id);
+    }
+  };
+  const handleToggleStatus = (e, client) => {
+    e.stopPropagation();
+    const action = client.isActive ? "تجميد" : "تنشيط";
+    if (window.confirm(`هل أنت متأكد من ${action} حساب العميل؟`)) {
+      toggleStatusMutation.mutate({
+        id: client.id,
+        isActive: !client.isActive
+      });
+    }
+  };
+  const clearFilters = () => {
+    setFilters({
+      type: "all",
+      city: "all",
+      rating: "all",
+      status: "all",
+      hasRep: "all",
+      expiry: "all"
+    });
+    setSearchTerm("");
+    setActiveStatFilter("all");
+    setVisibleCount(50);
+  };
+  const openWhatsApp = phone => {
+    if (!phone) return toast.error("لا يوجد رقم جوال مسجل");
+    let cleanPhone = phone.replace(/\D/g, "");
+    if (cleanPhone.startsWith("05")) cleanPhone = "966" + cleanPhone.substring(1);
+    window.open(`https://wa.me/${cleanPhone}`, "_blank");
+  };
+  const getTypeBadge = type => {
+    if (type?.includes("سعودي")) return "bg-emerald-50 text-emerald-600 border border-emerald-200";
+    if (type?.includes("أجنب") || type?.includes("غير سعودي")) return "bg-blue-50 text-blue-600 border border-blue-200";
+    if (type?.includes("شرك") || type?.includes("مؤسس")) return "bg-violet-50 text-violet-600 border border-violet-200";
+    if (type?.includes("حكوم")) return "bg-red-50 text-red-600 border border-red-200";
+    if (type?.includes("ورث")) return "bg-amber-50 text-amber-600 border border-amber-200";
+    return "bg-slate-50 text-slate-600 border border-slate-200";
+  };
+  const getGradeBadge = grade => {
+    if (grade === "A" || grade === "أ") return "text-emerald-600";
+    if (grade === "B" || grade === "ب") return "text-blue-600";
+    if (grade === "C" || grade === "ج") return "text-amber-600";
+    if (grade === "D" || grade === "د") return "text-red-600";
+    return "text-slate-500";
+  };
+  const SidePanel = () => {
+    if (!selectedClient) return null;
+    const clientName = getFullName(selectedClient.name);
+    return <>
+        <div className={`fixed inset-0 bg-slate-900/20 z-[1000] backdrop-blur-sm transition-opacity duration-300 ${isPanelOpen ? "opacity-100" : "opacity-0 pointer-events-none"}`} onClick={() => setIsPanelOpen(false)} />
+        <div className={`fixed top-0 bottom-0 right-0 w-[420px] max-w-[90vw] bg-white shadow-2xl z-[1001] transform transition-transform duration-300 flex flex-col ${isPanelOpen ? "translate-x-0" : "translate-x-full"}`} dir="rtl">
+          <div className="p-5 bg-gradient-to-l from-slate-50 to-white border-b border-slate-200">
+            <div className="wms-direct-page wms-clients-panel-page flex justify-between items-start mb-4">
+              <div className="px-3 py-1 bg-slate-800 text-white rounded font-mono text-xs font-bold tracking-widest flex items-center gap-2">
+                {selectedClient.clientCode}
+                <AccessControl code={"CLIENTS_SCREENS_CLIENTSPANEL_ACTION"} permissionNumber={378} name={"عنصر إجراء رقم 378"} moduleName={"لوحة العملاء"} tabName={"لوحة العملاء"} type={"action"} rangeStart={378} rangeEnd={382}><button onClick={() => handleCopy(selectedClient.clientCode)} className="hover:text-blue-300">
+                  <Copy className="w-3 h-3" />
+                </button></AccessControl>
+              </div>
+              <button onClick={() => setIsPanelOpen(false)} className="p-1.5 bg-slate-100 text-slate-500 rounded-lg hover:bg-red-50 hover:text-red-600 transition-colors">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <h2 className="font-black text-slate-800 text-xl mb-3 leading-tight flex items-center gap-2">
+              {!selectedClient.isActive && <Ban className="w-5 h-5 text-red-500" />}
+              {clientName}
+            </h2>
+            <div className="flex gap-2">
+              <span className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${getTypeBadge(selectedClient.type)}`}>
+                {selectedClient.type || "غير محدد"}
+              </span>
+              <span className={`px-2.5 py-1 rounded-md text-[11px] font-bold bg-slate-50 border border-slate-200 ${getGradeBadge(selectedClient.grade)}`}>
+                تصنيف: {selectedClient.grade || "-"}
+              </span>
+              <span className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${selectedClient.isActive ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}`}>
+                {selectedClient.isActive ? "حساب نشط" : "حساب مجمد"}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-5 custom-scrollbar space-y-6">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="bg-blue-50/50 p-3 rounded-xl border border-blue-100 text-center">
+                <div className="text-[11px] font-bold text-blue-600 mb-1">
+                  المعاملات النشطة
+                </div>
+                <div className="text-xl font-black text-blue-800">
+                  {selectedClient._count?.transactions || 0}
+                </div>
+              </div>
+
+              <AccessControl code="CLIENT_PANEL_FINANCE" name="رؤية إجمالي تحصيل العميل" moduleName="دليل العملاء" tabName="اللوحة الجانبية" fallback={<div className="wms-card-clean wms-accent-teal bg-slate-50 p-3 rounded-xl border border-slate-200 flex items-center justify-center">
+                    <Lock className="w-4 h-4 text-slate-400" />
+                  </div>}>
+                <div className="bg-emerald-50/50 p-3 rounded-xl border border-emerald-100 text-center">
+                  <div className="text-[11px] font-bold text-emerald-600 mb-1">
+                    إجمالي التحصيل
+                  </div>
+                  <div className="text-xl font-black text-emerald-800 dir-ltr">
+                    {(selectedClient.totalFees || 0).toLocaleString()}{" "}
+                    <span className="text-xs">ر.س</span>
+                  </div>
+                </div>
+              </AccessControl>
+            </div>
+
+            <div>
+              <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider mb-3">
+                بيانات التواصل
+              </h4>
+              <div className="space-y-2">
+                <div onClick={() => openWhatsApp(selectedClient.contact?.mobile || selectedClient.mobile)} className="wms-modal-clean flex items-center gap-3 p-3 bg-white border border-slate-200 rounded-lg hover:border-emerald-400 hover:shadow-sm cursor-pointer transition-all group">
+                  <div className="p-2 bg-emerald-50 rounded-lg text-emerald-600 group-hover:bg-emerald-500 group-hover:text-white transition-colors">
+                    <MessageCircle className="w-4 h-4" />
+                  </div>
+                  <div className="flex-1">
+                    <div className="text-[10px] text-slate-500">
+                      رقم الجوال / واتساب
+                    </div>
+                    <AccessControl code="CLIENT_PANEL_PHONE" name="رؤية الجوال في اللوحة الجانبية" moduleName="دليل العملاء" tabName="اللوحة الجانبية" fallback={<div className="text-sm font-bold text-slate-400 font-mono tracking-widest">
+                          *** مخفي ***
+                        </div>}>
+                      <div className="text-sm font-bold text-slate-700 font-mono" dir="ltr">
+                        {selectedClient.mobile?.startsWith("غير متوفر") ? "غير متوفر" : selectedClient.contact?.mobile || selectedClient.mobile || "لا يوجد"}
+                      </div>
+                    </AccessControl>
+                  </div>
+                </div>
+
+                <a href={`mailto:${selectedClient.contact?.email || selectedClient.email}`} className="wms-modal-clean flex items-center gap-3 p-3 bg-white border border-slate-200 rounded-lg hover:border-blue-400 hover:shadow-sm cursor-pointer transition-all group">
+                  <div className="p-2 bg-blue-50 rounded-lg text-blue-600 group-hover:bg-blue-500 group-hover:text-white transition-colors">
+                    <Mail className="w-4 h-4" />
+                  </div>
+                  <div className="flex-1">
+                    <div className="text-[10px] text-slate-500">
+                      البريد الإلكتروني
+                    </div>
+                    <div className="text-sm font-bold text-slate-700">
+                      {selectedClient.contact?.email || selectedClient.email || "لا يوجد"}
+                    </div>
+                  </div>
+                </a>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider mb-3">
+                البيانات الرسمية
+              </h4>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="p-3 border border-slate-200 rounded-lg bg-slate-50">
+                  <div className="text-[10px] text-slate-500 mb-1">
+                    رقم الهوية / السجل
+                  </div>
+                  <AccessControl code="CLIENT_PANEL_ID" name="رؤية الهوية في اللوحة الجانبية" moduleName="دليل العملاء" tabName="اللوحة الجانبية" fallback={<div className="text-sm font-bold text-slate-400 font-mono tracking-widest">
+                        ***
+                      </div>}>
+                    <div className="text-sm font-bold text-slate-800 font-mono">
+                      {selectedClient.identification?.idNumber || selectedClient.idNumber || "-"}
+                    </div>
+                  </AccessControl>
+                </div>
+                <div className="p-3 border border-slate-200 rounded-lg bg-slate-50">
+                  <div className="text-[10px] text-slate-500 mb-1">
+                    تاريخ الإضافة
+                  </div>
+                  <div className="text-sm font-bold text-slate-800 font-mono">
+                    {formatDate(selectedClient.createdAt)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-5 border-t border-slate-200 bg-white grid grid-cols-2 gap-3">
+            <AccessControl code={"CLIENTS_SCREENS_CLIENTSPANEL_ACTION"} permissionNumber={379} name={"فتح الملف الشامل"} moduleName={"لوحة العملاء"} tabName={"لوحة العملاء"} type={"action"} rangeStart={378} rangeEnd={382}><button onClick={() => {
+              setIsPanelOpen(false);
+              if (onOpenDetails) onOpenDetails(selectedClient.id, selectedClient.clientCode);
+            }} className="col-span-2 flex items-center justify-center gap-2 py-3 bg-slate-800 text-white rounded-xl text-sm font-bold hover:bg-slate-700 shadow-md transition-all">
+              <Eye className="w-4 h-4" /> فتح الملف الشامل
+            </button></AccessControl>
+
+            <AccessControl code="CLIENT_ACTION_QUICK_EDIT" name="تعديل العميل سريعاً" moduleName="دليل العملاء" tabName="اللوحة الجانبية">
+              <button onClick={() => {
+              setIsPanelOpen(false);
+              if (onEditClient) onEditClient(selectedClient);
+            }} className="w-full flex items-center justify-center gap-2 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-200 transition-colors">
+                <Edit className="w-4 h-4" /> تعديل
+              </button>
+            </AccessControl>
+
+            <AccessControl code="CLIENT_ACTION_TOGGLE_STATUS" name="تجميد وتنشيط العميل" moduleName="دليل العملاء" tabName="اللوحة الجانبية">
+              <button onClick={e => handleToggleStatus(e, selectedClient)} className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition-colors ${selectedClient.isActive ? "bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200" : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200"}`}>
+                {selectedClient.isActive ? <>
+                    <ToggleLeft className="w-4 h-4" /> تجميد الحساب
+                  </> : <>
+                    <ToggleRight className="w-4 h-4" /> تنشيط الحساب
+                  </>}
+              </button>
+            </AccessControl>
+          </div>
+        </div>
+      </>;
+  };
+  return <div className="flex-1 bg-slate-50 flex flex-col h-full w-full overflow-hidden" dir="rtl">
+      <div className="flex flex-col gap-3 p-2 flex-1 h-full overflow-hidden max-w-[100vw]">
+        {/* 1. الإحصائيات (مصغرة ومكثفة كأزرار فلترة) */}
+        <div className="grid grid-cols-3 md:grid-cols-6 lg:grid-cols-8 gap-2 shrink-0">
+          {[{
+          id: "all",
+          title: "إجمالي العملاء",
+          count: stats.total,
+          icon: <Users className="w-3 h-3 opacity-50" />,
+          colorClass: "text-slate-700"
+        }, {
+          id: "active",
+          title: "نشط",
+          count: stats.active,
+          icon: <CheckCircle2 className="w-3 h-3 opacity-50" />,
+          colorClass: "text-emerald-600"
+        }, {
+          id: "blocked",
+          title: "مجمد / محظور",
+          count: stats.blocked,
+          icon: <Ban className="w-3 h-3 opacity-50" />,
+          colorClass: "text-rose-600"
+        }, {
+          id: "missingDocs",
+          title: "ناقص بيانات",
+          count: stats.missingDocs,
+          icon: <FileWarning className="w-3 h-3 opacity-50" />,
+          colorClass: "text-orange-600"
+        }, {
+          id: "companies",
+          title: "شركات / مؤسسات",
+          count: stats.companies,
+          icon: <Building2 className="w-3 h-3 opacity-50" />,
+          colorClass: "text-purple-600"
+        }, {
+          id: "foreigners",
+          title: "أجانب / مستثمر",
+          count: stats.foreigners,
+          icon: <Globe className="w-3 h-3 opacity-50" />,
+          colorClass: "text-blue-600"
+        }].map(stat => <AccessControl key={stat.id} code={"CLIENTS_SCREENS_CLIENTSPANEL_ACTION"} permissionNumber={380} name={"عنصر إجراء رقم 380"} moduleName={"لوحة العملاء"} tabName={"لوحة العملاء"} type={"action"} rangeStart={378} rangeEnd={382}><button key={stat.id} onClick={() => setActiveStatFilter(stat.id)} className={`p-1 rounded-lg border flex flex-col justify-center items-center text-center transition-all ${activeStatFilter === stat.id ? "ring-2 ring-blue-500 bg-blue-50 border-blue-200" : "bg-white border-slate-200 hover:bg-slate-50"}`}>
+              <div className="flex justify-between items-center w-full px-1">
+                <span className="text-[8px] text-slate-500 font-bold whitespace-nowrap">
+                  {stat.title}
+                </span>
+                {stat.icon}
+              </div>
+              <div className={`text-base font-black ${stat.colorClass}`}>
+                {stat.count}
+              </div>
+            </button></AccessControl>)}
+        </div>
+
+        {/* 2. شريط الفلترة المدمج */}
+        <div className="wms-modal-clean clients-log-filters shrink-0 py-1.5 px-2 bg-white border border-[#d8e6ee] rounded-[18px] shadow-sm mb-2">
+          <div className="flex items-center gap-2 flex-nowrap min-h-[42px]">
+            <div className="relative flex-1 min-w-[260px] max-w-none">
+              <Search className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+              <input type="text" placeholder="بحث سريع (كود/اسم/جوال)..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} className="wms-modal-clean w-full h-9 pl-3 pr-9 border border-[#d8e6ee] rounded-[14px] text-[12px] font-bold outline-none focus:border-[#0f6d7c] bg-[#f7fbfd] focus:bg-white" />
+            </div>
+
+            <select value={filters.status} onChange={e => setFilters({
+            ...filters,
+            status: e.target.value
+          })} className="h-9 px-3 border border-[#d8e6ee] rounded-[14px] text-[12px] font-bold text-[#123B5D] outline-none focus:border-[#0f6d7c] bg-[#f7fbfd] min-w-[130px]">
+              <option value="all">كل الحالات</option>
+              <option value="active">النشطين فقط</option>
+              <option value="inactive">المجمدين فقط</option>
+            </select>
+
+            <div className="flex justify-end gap-2 shrink-0">
+              <AccessControl code={"CLIENTS_SCREENS_CLIENTSPANEL_ACTION"} permissionNumber={381} name={"مسح الفلاتر"} moduleName={"لوحة العملاء"} tabName={"لوحة العملاء"} type={"action"} rangeStart={378} rangeEnd={382}><button onClick={clearFilters} className="h-9 px-3 bg-[#eef5f7] text-[#123B5D] hover:bg-[#e4eef3] border border-[#d8e6ee] rounded-[14px] transition-colors inline-flex items-center gap-1.5 text-[12px] font-black" title="مسح الفلاتر">
+                <FilterX className="w-4 h-4" />
+                <span>مسح الفلاتر</span>
+              </button></AccessControl>
+              <AccessControl code={"CLIENTS_SCREENS_CLIENTSPANEL_ACTION"} permissionNumber={382} name={"تحديث"} moduleName={"لوحة العملاء"} tabName={"لوحة العملاء"} type={"action"} rangeStart={378} rangeEnd={382}><button onClick={() => refetch()} className="force-dark-header h-9 px-3 bg-[#083646] text-white rounded-[14px] text-[12px] font-black cursor-pointer inline-flex items-center gap-1.5 shadow-sm hover:bg-[#0f6d7c] transition-all active:scale-95">
+                <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? "animate-spin" : ""}`} />
+                تحديث
+              </button></AccessControl>
+            </div>
+          </div>
+        </div>
+
+        {/* 3. الجدول الرئيسي (متكيف ومكثف مع جميع الأعمدة) */}
+        <div className="clients-log-table flex flex-col flex-1 overflow-hidden w-full">
+          <div className="flex-1 overflow-auto custom-scrollbar relative" onScroll={handleScroll}>
+            <table className="w-full text-right border-collapse table-auto">
+              <thead className="sticky top-0 z-20">
+                <tr className="bg-slate-800 border-b border-slate-700 text-white shadow-sm">
+                  <th className="p-1.5 px-2 text-center text-[10px] font-bold border-l border-slate-700 bg-slate-800 w-10">
+                    #
+                  </th>
+                  <th className="p-1.5 px-2 text-right text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    كود العميل
+                  </th>
+                  <th className="p-1.5 px-2 text-center text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    النوع
+                  </th>
+                  <th className="p-1.5 px-2 text-right text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    الاسم / الجهة
+                  </th>
+                  <th className="p-1.5 px-2 text-right text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    <AccessControl code="CLIENT_TABLE_COL_ID" name="عمود رقم الهوية" moduleName="دليل العملاء" tabName="الجدول" fallback="بيانات سرية">
+                      رقم الهوية
+                    </AccessControl>
+                  </th>
+                  <th className="p-1.5 px-2 text-right text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    <AccessControl code="CLIENT_TABLE_COL_PHONE" name="عمود الجوال" moduleName="دليل العملاء" tabName="الجدول" fallback="بيانات سرية">
+                      الجوال
+                    </AccessControl>
+                  </th>
+                  <th className="p-1.5 px-2 text-right text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    المدينة
+                  </th>
+                  <th className="p-1.5 px-2 text-center text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    التقييم
+                  </th>
+                  <th className="p-1.5 px-2 text-center text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    حالة الملف
+                  </th>
+                  <th className="p-1.5 px-2 text-center text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    الحالة
+                  </th>
+                  <th className="p-1.5 px-2 text-center text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    الممثل
+                  </th>
+                  <th className="p-1.5 px-2 text-center text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    الوثائق
+                  </th>
+                  <th className="p-1.5 px-2 text-center text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    معاملات
+                  </th>
+                  <th className="p-1.5 px-2 text-center text-[10px] font-bold border-l border-slate-700 bg-slate-800">
+                    تاريخ الإضافة
+                  </th>
+                  <th className="p-1.5 px-2 text-center text-[10px] font-bold bg-slate-800">
+                    إجراءات
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {isLoading ? <tr>
+                    <td colSpan="15" className="p-16 text-center">
+                      <Loader2 className="w-8 h-8 animate-spin mx-auto text-blue-500 mb-3" />
+                      <span className="text-slate-500 font-bold text-xs">
+                        جاري التحميل...
+                      </span>
+                    </td>
+                  </tr> : visibleClients.length === 0 ? <tr>
+                    <td colSpan="15" className="p-16 text-center text-slate-500 bg-slate-50">
+                      <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                      <span className="font-bold text-xs">
+                        لا يوجد عملاء مطابقين لخيارات البحث
+                      </span>
+                    </td>
+                  </tr> : visibleClients.map((client, index) => {
+                const grade = client.grade || "ج";
+                const rep = getRepresentative(client.representative);
+                const isIncomplete = isProfileIncomplete(client);
+                const isFrozen = !client.isActive;
+                return <tr key={client.id} onClick={() => handleRowClick(client)} className={`cursor-pointer transition-colors border-b group ${isFrozen ? "bg-slate-100 hover:bg-slate-200 opacity-70" : "odd:bg-white even:bg-slate-50 hover:bg-blue-50/60"}`}>
+                        <td className="p-1.5 px-2 text-center text-[10px] text-slate-500 font-mono border-l border-slate-200">
+                          {index + 1}
+                        </td>
+                        <td className="p-1.5 px-2 border-l border-slate-200">
+                          <span className="font-mono text-[10px] font-bold text-slate-800">
+                            {client.clientCode?.replace("CLT-", "") || "---"}
+                          </span>
+                        </td>
+                        <td className="p-1.5 px-2 text-center border-l border-slate-200">
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold whitespace-nowrap ${getTypeBadge(client.type)}`}>
+                            {client.type || "-"}
+                          </span>
+                        </td>
+                        <td className="p-1.5 px-2 text-[11px] font-bold border-l border-slate-200 group-hover:text-blue-700 transition-colors">
+                          <div className="client-name-cell flex items-center gap-1.5 truncate">
+                            {isFrozen && <Ban className="w-3.5 h-3.5 text-red-500 shrink-0" />}
+                            <span className={isFrozen ? "line-through text-slate-500" : "text-slate-800"}>
+                              {getFullName(client.name)}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="p-1.5 px-2 border-l border-slate-200">
+                          <AccessControl code="CLIENT_TABLE_COL_ID" name="بيانات الهوية" moduleName="دليل العملاء" tabName="الجدول" fallback={<span className="text-slate-300 text-xs">
+                                ***
+                              </span>}>
+                            <span className="font-mono text-[10px] text-slate-600">
+                              {client.idNumber || client.identification?.idNumber || "---"}
+                            </span>
+                          </AccessControl>
+                        </td>
+                        <td className="p-1.5 px-2 border-l border-slate-200">
+                          <AccessControl code="CLIENT_TABLE_COL_PHONE" name="بيانات الجوال" moduleName="دليل العملاء" tabName="الجدول" fallback={<span className="text-slate-300 text-xs">
+                                ***
+                              </span>}>
+                            <span className="font-mono text-[10px] text-slate-600" dir="ltr">
+                              {client.mobile?.startsWith("غير متوفر") || client.mobile?.startsWith("TEMP") ? "-" : client.mobile || client.contact?.mobile || "-"}
+                            </span>
+                          </AccessControl>
+                        </td>
+
+                        {/* عمود المدينة */}
+                        <td className="p-1.5 px-2 text-[11px] text-slate-600 border-l border-slate-200">
+                          {client.address?.city || "-"}
+                        </td>
+
+                        {/* عمود التقييم */}
+                        <td className="p-1.5 px-2 text-center border-l border-slate-200">
+                          <span className={`inline-block w-6 text-center py-0.5 rounded text-[11px] font-black ${getGradeBadge(grade)}`}>
+                            {grade}
+                          </span>
+                        </td>
+
+                        {/* عمود حالة الملف */}
+                        <td className="p-1.5 px-2 text-center border-l border-slate-200">
+                          {isIncomplete ? <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-orange-100 text-orange-700 border border-orange-200" title="ينقص رقم الهوية أو البيانات الأساسية">
+                              <AlertTriangle className="w-3 h-3" /> ناقص بيانات
+                            </span> : <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-600 border border-emerald-100">
+                              <CheckCircle2 className="w-3 h-3" /> مكتمل
+                            </span>}
+                        </td>
+
+                        <td className="p-1.5 px-2 text-center border-l border-slate-200">
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${!isFrozen ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}`}>
+                            {!isFrozen ? "نشط" : "مجمد"}
+                          </span>
+                        </td>
+
+                        {/* عمود الممثل */}
+                        <td className="p-1.5 px-2 text-center border-l border-slate-200">
+                          {rep?.hasRepresentative ? <span className="px-2 py-0.5 bg-purple-100 text-purple-700 rounded text-[9px] font-bold whitespace-nowrap">
+                              له {rep.type || "مفوض"}
+                            </span> : <span className="text-[11px] text-slate-300">
+                              —
+                            </span>}
+                        </td>
+
+                        <td className="p-1.5 px-2 text-center border-l border-slate-200">
+                          <span className="text-[11px] font-black text-slate-800 font-mono">
+                            {client._count?.attachments || 0}
+                          </span>
+                        </td>
+                        <td className="p-1.5 px-2 text-center border-l border-slate-200">
+                          <span className="text-[11px] font-black text-slate-800 font-mono">
+                            {client._count?.transactions || 0}
+                          </span>
+                        </td>
+
+                        {/* عمود تاريخ الإضافة */}
+                        <td className="p-1.5 px-2 text-center text-[10px] text-slate-500 font-mono border-l border-slate-200">
+                          {formatDate(client.createdAt)}
+                        </td>
+
+                        <td className="p-1.5 px-2">
+                          <div className="client-row-actions">
+                            <AccessControl code="CLIENT_ACTION_TOGGLE_STATUS" name="تجميد/تنشيط" moduleName="دليل العملاء" tabName="الجدول">
+                              <button onClick={e => handleToggleStatus(e, client)} className={`px-2 py-1 rounded-lg transition-colors inline-flex items-center gap-1 text-[10px] font-black ${isFrozen ? "bg-amber-100 text-amber-600 hover:bg-amber-600 hover:text-white" : "bg-slate-200 text-slate-600 hover:bg-amber-500 hover:text-white"}`} title={isFrozen ? "تنشيط" : "تجميد"}>
+                                {isFrozen ? <>
+                                    <ToggleRight className="w-3.5 h-3.5" />
+                                    <span>تنشيط</span>
+                                  </> : <>
+                                    <ToggleLeft className="w-3.5 h-3.5" />
+                                    <span>تجميد</span>
+                                  </>}
+                              </button>
+                            </AccessControl>
+                            <AccessControl code="CLIENT_ACTION_VIEW" name="عرض الملف" moduleName="دليل العملاء" tabName="الجدول">
+                              <button onClick={e => {
+                          e.stopPropagation();
+                          if (onOpenDetails) onOpenDetails(client.id, client.clientCode);
+                        }} className="px-2 py-1 bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white rounded-lg transition-colors inline-flex items-center gap-1 text-[10px] font-black" title="عرض الملف">
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>عرض</span>
+                              </button>
+                            </AccessControl>
+                            <AccessControl code="CLIENT_ACTION_WHATSAPP" name="مراسلة واتساب" moduleName="دليل العملاء" tabName="الجدول">
+                              <button onClick={e => {
+                          e.stopPropagation();
+                          openWhatsApp(client.mobile || client.contact?.mobile);
+                        }} className="px-2 py-1 bg-green-50 text-green-600 hover:bg-green-600 hover:text-white rounded-lg transition-colors inline-flex items-center gap-1 text-[10px] font-black" title="واتساب">
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                <span>واتساب</span>
+                              </button>
+                            </AccessControl>
+                            <AccessControl code="CLIENT_ACTION_DELETE" name="حذف العميل" moduleName="دليل العملاء" tabName="الجدول">
+                              <button onClick={e => handleDelete(e, client.id)} title="حذف نهائي" className="px-2 py-1 bg-red-50 text-red-500 hover:bg-red-600 hover:text-white rounded-lg transition-colors inline-flex items-center gap-1 text-[10px] font-black">
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>حذف</span>
+                              </button>
+                            </AccessControl>
+                          </div>
+                        </td>
+                      </tr>;
+              })}
+                {/* 👈 رسالة التمرير اللانهائي */}
+                {visibleCount < filteredClients.length && <tr>
+                    <td colSpan="15" className="py-3 text-center text-[10px] text-slate-400 font-bold bg-slate-50 border-t border-slate-200">
+                      مرر لأسفل لتحميل المزيد... (معروض {visibleCount} من{" "}
+                      {filteredClients.length})
+                    </td>
+                  </tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <SidePanel />
+    </div>;
+};
+export default ClientsPanel;
